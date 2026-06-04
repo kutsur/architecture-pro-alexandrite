@@ -1,0 +1,46 @@
+@startuml sequence_caching
+title Кеширование MES: чтение списка заказов (Cache-Aside) и запись смены статуса
+
+actor "Оператор (MES UI)" as Operator
+participant "MES API" as API
+participant "Redis (кеш)" as Cache
+database "MES DB" as DB
+
+== Чтение списка заказов (Cache-Aside) ==
+Operator -> API : GET /orders?status=NEW&page=1
+activate API
+API -> Cache : GET orders:NEW:1
+activate Cache
+alt Кеш-попадание (cache hit)
+    Cache --> API : список заказов
+else Кеш-промах (cache miss)
+    Cache --> API : nil
+    deactivate Cache
+    API -> DB : SELECT ... WHERE status=NEW\nORDER BY created_at DESC LIMIT/OFFSET
+    activate DB
+    DB --> API : строки заказов
+    deactivate DB
+    API -> Cache : SET orders:NEW:1 (TTL 30s)\n+ добавить ключ в tag-set "list:NEW"
+    activate Cache
+    Cache --> API : OK
+    deactivate Cache
+end
+API --> Operator : список заказов
+deactivate API
+
+== Запись: смена статуса заказа ==
+Operator -> API : POST /orders/123/status\n{NEW -> MANUFACTURING_STARTED}
+activate API
+API -> DB : UPDATE orders SET status=... WHERE id=123
+activate DB
+DB --> API : OK
+deactivate DB
+API -> Cache : DEL order:123
+activate Cache
+API -> Cache : инвалидация списков по тегам\n(list:NEW, list:MANUFACTURING_STARTED)
+Cache --> API : OK
+deactivate Cache
+API --> Operator : 200 OK
+deactivate API
+
+@enduml
